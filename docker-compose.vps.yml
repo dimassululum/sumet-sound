@@ -1,0 +1,25 @@
+services:
+  app:
+    build: .
+    container_name: sumet-sound-app
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      - NODE_ENV=production
+      - PORT=3001
+      - DATABASE_PATH=/app/data/sumetsound.db
+    volumes:
+      - sumet_data:/app/data
+    ports:
+      - "127.0.0.1:3010:3001"
+    networks:
+      - edge_net
+
+volumes:
+  sumet_data:
+
+networks:
+  edge_net:
+    external: true
+    name: logam-mulia_logam-mulia-network
