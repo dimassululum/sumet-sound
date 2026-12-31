@@ -87,6 +87,19 @@ export function initDatabase(): void {
 
     CREATE INDEX IF NOT EXISTS idx_chat_session_created
       ON chat_messages(session_id, created_at);
+
+    CREATE TABLE IF NOT EXISTS password_reset_tokens (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      code_hash TEXT NOT NULL,
+      expires_at INTEGER NOT NULL,
+      attempts INTEGER NOT NULL DEFAULT 0,
+      used_at INTEGER,
+      created_at INTEGER NOT NULL
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_reset_tokens_user_created
+      ON password_reset_tokens(user_id, created_at);
   `);
 
   // Safe idempotent migration for existing databases missing image_url

@@ -79,3 +79,15 @@ export const chatMessages = sqliteTable('chat_messages', {
   imageUrl: text('image_url'),
   createdAt: integer('created_at').notNull(),
 });
+
+export const passwordResetTokens = sqliteTable('password_reset_tokens', {
+  id: text('id').primaryKey(),
+  userId: text('user_id')
+    .notNull()
+    .references(() => users.id, { onDelete: 'cascade' }),
+  codeHash: text('code_hash').notNull(),
+  expiresAt: integer('expires_at').notNull(),
+  attempts: integer('attempts').notNull().default(0),
+  usedAt: integer('used_at'),
+  createdAt: integer('created_at').notNull(),
+});

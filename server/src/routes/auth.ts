@@ -1,10 +1,12 @@
+import crypto from 'node:crypto';
 import { Router } from 'express';
 import bcrypt from 'bcryptjs';
 import rateLimit from 'express-rate-limit';
 import { z } from 'zod';
-import { eq } from 'drizzle-orm';
-import { db, getSetting } from '../db/index.js';
-import { users } from '../db/schema.js';
+import { and, desc, eq, gt, isNull } from 'drizzle-orm';
+import { config } from '../config.js';
+import { db, getSetting, sqlite } from '../db/index.js';
+import { passwordResetTokens, users } from '../db/schema.js';
 import {
   clearAuthCookie,
   requireAuth,
@@ -12,6 +14,7 @@ import {
   setAuthCookie,
   signAuthToken,
 } from '../middleware/auth.js';
+import { EmailDeliveryError, sendPasswordResetOtpEmail } from '../services/emailService.js';
 
 export const authRouter = Router();
 
@@ -45,6 +48,37 @@ const updateProfileSchema = z.object({
   currentPassword: z.string().optional(),
   newPassword: z.string().min(6, 'Password baru minimal 6 karakter').max(100).optional(),
 });
+
+const forgotPasswordSchema = z.object({
+  email: z.string().trim().email('Format email tidak valid'),
+});
+
+const resetPasswordSchema = z.object({
+  email: z.string().trim().email('Format email tidak valid'),
+  code: z
+    .string()
+    .transform((v) => v.replace(/[\s-]+/g, ''))
+    .refine((v) => /^\d{6}$/.test(v), 'Kode OTP harus 6 digit angka'),
+  newPassword: z.string().min(6, 'Password baru minimal 6 karakter').max(100),
+});
+
+const OTP_TTL_MS = 15 * 60 * 1000;
+const OTP_RESEND_COOLDOWN_MS = 60 * 1000;
+const OTP_MAX_ATTEMPTS = 5;
+
+function hashOtpCode(userId: string, code: string): string {
+  return crypto
+    .createHmac('sha256', config.jwtSecret)
+    .update(`${userId}:${code}`)
+    .digest('hex');
+}
+
+function timingSafeHexEqual(a: string, b: string): boolean {
+  const bufA = Buffer.from(a, 'hex');
+  const bufB = Buffer.from(b, 'hex');
+  if (bufA.length !== bufB.length) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
+}
 
 authRouter.post('/activate', authAttemptLimiter, async (req, res) => {
   const parsed = activateSchema.safeParse(req.body);
@@ -204,5 +238,177 @@ authRouter.patch('/profile', requireAuth, async (req, res) => {
   }
 
   const updated = db.select().from(users).where(eq(users.id, current.id)).get()!;
+  res.json({ user: sanitizeUser(updated) });
+});
+
+authRouter.post('/forgot-password', authAttemptLimiter, async (req, res) => {
+  const parsed = forgotPasswordSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.issues[0]?.message || 'Email tidak valid.' });
+    return;
+  }
+
+  const normalizedEmail = parsed.data.email.toLowerCase();
+  const user = db.select().from(users).where(eq(users.email, normalizedEmail)).get();
+
+  // Generic success response when email is not registered (prevents email enumeration)
+  if (!user) {
+    res.json({
+      ok: true,
+      message: 'Jika email terdaftar dan aktif, kode OTP 6 digit telah dikirim ke inbox kamu.',
+    });
+    return;
+  }
+
+  if (user.status === 'UNCLAIMED') {
+    res.status(403).json({
+      code: 'NEEDS_ACTIVATION',
+      error: 'Akun ini belum diaktivasi. Pindah ke tab Aktivasi untuk langsung buat password.',
+    });
+    return;
+  }
+
+  if (user.status === 'DISABLED') {
+    res.status(403).json({ error: 'Akun ini sedang dinonaktifkan oleh Admin.' });
+    return;
+  }
+
+  const now = Date.now();
+  const latestToken = db
+    .select()
+    .from(passwordResetTokens)
+    .where(and(eq(passwordResetTokens.userId, user.id), isNull(passwordResetTokens.usedAt)))
+    .orderBy(desc(passwordResetTokens.createdAt))
+    .get();
+
+  if (latestToken && now - latestToken.createdAt < OTP_RESEND_COOLDOWN_MS) {
+    const waitSec = Math.ceil((OTP_RESEND_COOLDOWN_MS - (now - latestToken.createdAt)) / 1000);
+    res.status(429).json({
+      error: `Tunggu ${waitSec} detik sebelum kirim ulang kode OTP.`,
+      retryAfterSec: waitSec,
+    });
+    return;
+  }
+
+  const otp = crypto.randomInt(100000, 1000000).toString();
+  const tokenId = crypto.randomUUID();
+  const codeHash = hashOtpCode(user.id, otp);
+
+  const tx = sqlite.transaction(() => {
+    // Invalidate previous active tokens for this user
+    sqlite
+      .prepare('UPDATE password_reset_tokens SET used_at = ? WHERE user_id = ? AND used_at IS NULL')
+      .run(now, user.id);
+
+    sqlite
+      .prepare(
+        `INSERT INTO password_reset_tokens (id, user_id, code_hash, expires_at, attempts, used_at, created_at)
+         VALUES (?, ?, ?, ?, 0, NULL, ?)`
+      )
+      .run(tokenId, user.id, codeHash, now + OTP_TTL_MS, now);
+  });
+  tx();
+
+  try {
+    await sendPasswordResetOtpEmail({ to: user.email, name: user.name, otp });
+  } catch (err) {
+    // Remove token if email failed to send so cooldown isn't stuck
+    db.delete(passwordResetTokens).where(eq(passwordResetTokens.id, tokenId)).run();
+    if (err instanceof EmailDeliveryError) {
+      res.status(err.statusCode).json({ error: err.message });
+      return;
+    }
+    res.status(502).json({ error: 'Gagal mengirim email OTP.' });
+    return;
+  }
+
+  res.json({
+    ok: true,
+    message: 'Kode OTP 6 digit telah dikirim ke email kamu. Cek Inbox atau folder Junk/Spam.',
+  });
+});
+
+authRouter.post('/reset-password', authAttemptLimiter, async (req, res) => {
+  const parsed = resetPasswordSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.issues[0]?.message || 'Input tidak valid.' });
+    return;
+  }
+
+  const normalizedEmail = parsed.data.email.toLowerCase();
+  const user = db.select().from(users).where(eq(users.email, normalizedEmail)).get();
+  if (!user || user.status !== 'ACTIVE') {
+    res.status(400).json({ error: 'Kode OTP tidak valid atau sudah kedaluwarsa.' });
+    return;
+  }
+
+  const now = Date.now();
+  const tokenRow = db
+    .select()
+    .from(passwordResetTokens)
+    .where(
+      and(
+        eq(passwordResetTokens.userId, user.id),
+        isNull(passwordResetTokens.usedAt),
+        gt(passwordResetTokens.expiresAt, now)
+      )
+    )
+    .orderBy(desc(passwordResetTokens.createdAt))
+    .get();
+
+  if (!tokenRow) {
+    res.status(400).json({
+      error: 'Kode OTP tidak valid atau sudah kedaluwarsa. Minta kode OTP baru.',
+    });
+    return;
+  }
+
+  if (tokenRow.attempts >= OTP_MAX_ATTEMPTS) {
+    db.update(passwordResetTokens)
+      .set({ usedAt: now })
+      .where(eq(passwordResetTokens.id, tokenRow.id))
+      .run();
+    res.status(429).json({
+      error: 'Terlalu banyak percobaan kode salah. Minta kode OTP baru.',
+    });
+    return;
+  }
+
+  const candidateHash = hashOtpCode(user.id, parsed.data.code);
+  if (!timingSafeHexEqual(candidateHash, tokenRow.codeHash)) {
+    const nextAttempts = tokenRow.attempts + 1;
+    const remaining = OTP_MAX_ATTEMPTS - nextAttempts;
+    db.update(passwordResetTokens)
+      .set({
+        attempts: nextAttempts,
+        ...(remaining <= 0 ? { usedAt: now } : {}),
+      })
+      .where(eq(passwordResetTokens.id, tokenRow.id))
+      .run();
+
+    res.status(400).json({
+      error:
+        remaining > 0
+          ? `Kode OTP salah. Sisa percobaan: ${remaining}x.`
+          : 'Terlalu banyak percobaan kode salah. Minta kode OTP baru.',
+    });
+    return;
+  }
+
+  const passwordHash = await bcrypt.hash(parsed.data.newPassword, 10);
+  const tx = sqlite.transaction(() => {
+    sqlite
+      .prepare('UPDATE password_reset_tokens SET used_at = ? WHERE id = ?')
+      .run(now, tokenRow.id);
+    sqlite
+      .prepare('UPDATE users SET password_hash = ? WHERE id = ?')
+      .run(passwordHash, user.id);
+  });
+  tx();
+
+  const updated = db.select().from(users).where(eq(users.id, user.id)).get()!;
+  const authToken = signAuthToken(updated.id);
+  setAuthCookie(res, authToken);
+
   res.json({ user: sanitizeUser(updated) });
 });

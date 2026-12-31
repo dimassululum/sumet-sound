@@ -47,7 +47,8 @@ Web jukebox kantor untuk request lagu YouTube dan mendengarkan/menonton bersama 
    ADMIN_EMAIL=email-kamu@kantor.com
    ADMIN_NAME=Nama Kamu
    ADMIN_PASSWORD=PasswordAdminYangKuat!
-   DEFAULT_JOIN_CODE=SUMET-2026
+   RESEND_API_KEY=re_xxxxxxxxx
+   RESEND_FROM=Sumet Sound <noreply@domainkamu.com>
    ```
 3. Jalankan dengan Docker Compose (pastikan port `80` dan `443` terbuka di firewall VPS):
    ```bash

@@ -79,6 +79,16 @@ export const api = {
         method: 'PATCH',
         body: JSON.stringify(payload),
       }),
+    forgotPassword: (email: string) =>
+      request<{ ok: boolean; message: string }>('/api/auth/forgot-password', {
+        method: 'POST',
+        body: JSON.stringify({ email }),
+      }),
+    resetPassword: (payload: { email: string; code: string; newPassword: string }) =>
+      request<{ user: AuthUser }>('/api/auth/reset-password', {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }),
   },
 
   room: {

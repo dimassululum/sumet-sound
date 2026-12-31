@@ -25,4 +25,6 @@ export const config = {
   },
   defaultJoinCode: (process.env.DEFAULT_JOIN_CODE || 'SUMET-2026').trim(),
   youtubeApiKey: (process.env.YOUTUBE_API_KEY || '').trim(),
+  resendApiKey: (process.env.RESEND_API_KEY || '').trim(),
+  resendFrom: (process.env.RESEND_FROM || 'Sumet Sound <noreply@dimass.web.id>').trim(),
 };
