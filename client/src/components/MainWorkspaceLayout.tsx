@@ -203,6 +203,8 @@ export function MainWorkspaceLayout() {
             queuedCount={queuedCount}
             clockOffsetMs={clockOffsetMs}
             isHost={isHost}
+            currentUserId={user.id}
+            skipVotes={snapshot?.skipVotes}
             isMini={effectiveIsMini}
             onToggleMini={handleToggleMini}
             reactions={reactions}
@@ -219,6 +221,13 @@ export function MainWorkspaceLayout() {
             }}
             onSkip={async () => {
               await api.room.skip();
+            }}
+            onVoteSkip={async () => {
+              try {
+                await api.room.voteSkip();
+              } catch (err) {
+                pushToast('error', err instanceof Error ? err.message : 'Gagal vote skip.');
+              }
             }}
             onReportMeta={reportTrackMeta}
             onTrackEnded={reportTrackEnded}

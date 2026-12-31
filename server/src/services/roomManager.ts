@@ -74,16 +74,48 @@ export interface RoomSnapshot {
     connections: number;
     hasTv: boolean;
   }>;
+  mentionUsers: Array<{
+    userId: string;
+    name: string;
+    role: UserRole;
+    online: boolean;
+  }>;
+  skipVotes: {
+    itemId: string | null;
+    count: number;
+    required: number;
+    voterIds: string[];
+  };
   userQuotaCounts: Record<string, number>;
 }
 
 const QUOTA_COUNTED_STATUSES: QueueItemStatus[] = ['QUEUED', 'PLAYING', 'PLAYED', 'SKIPPED'];
+
+const ALLOWED_REACTION_EMOJIS = new Set([
+  // Musik & Vibes
+  '🔥', '🎸', '🎵', '🎶', '🎧', '🎤', '🥁', '🎹', '🎺', '🎷', '🎻', '🔊', '📻', '💃', '🕺', '⚡',
+  '✨', '💥', '🌟', '🪩', '🎙️', '🎼', '🎚️', '🎛️',
+  // Ekspresi
+  '😂', '🤣', '❤️', '🧡', '💛', '💚', '💙', '💜', '🖤', '🤍', '😍', '🥰', '🤩', '🥳', '😎', '🤓',
+  '🤯', '😱', '😭', '😢', '🥺', '🥹', '😤', '😡', '🤬', '😮‍💨', '😴', '🥱', '🫠', '🫡', '🤔', '🤨',
+  '😏', '😬', '🫣', '🤭', '🤫', '🥴', '😵‍💫', '🤒',
+  // Kocak & Meme
+  '💀', '☠️', '🤡', '💩', '🗿', '👻', '👽', '🤖', '🐸', '🐒', '🦆', '🐐', '🐍', '🦖', '💅', '🍿',
+  '🚩', '🧠', '🪦', '🆘', '👀', '👁️', '🫠', '🙃',
+  // Gestur & Apresiasi
+  '👏', '🙌', '🫶', '👍', '👎', '👌', '✌️', '🤞', '🤟', '🤘', '🤙', '💪', '🙏', '🤝', '👊', '💯',
+  '🚀', '👑', '🏆', '🥇', '🎯', '🎉', '🎊', '🎈',
+  // Santai & Kantor
+  '☕', '🧋', '🍵', '🍺', '🍻', '🥂', '🍕', '🍔', '🍟', '🍜', '🍗', '🍩', '🍰', '💻', '⌨️', '🔋',
+  '🔌', '🛌', '🏃', '💸', '📈', '📉', '✅', '❌',
+]);
 
 class RoomManager {
   private io: Server | null = null;
   private presence = new Map<string, OnlinePresence>();
   private autoAdvanceTimer: NodeJS.Timeout | null = null;
   private embedErrorReports = new Map<string, Set<string>>(); // itemId -> Set<userId>
+  private skipVotes = new Set<string>(); // userId set for active currentItemId
 
   attachIO(io: Server): void {
     this.io = io;
@@ -126,7 +158,19 @@ class RoomManager {
 
   broadcastPresence(): void {
     if (!this.io) return;
-    this.io.emit('room:presence', { onlineUsers: this.getOnlineUsers() });
+    const onlineUsers = this.getOnlineUsers();
+    const active = this.getActiveSessionRow();
+    const voterIds = active?.currentItemId ? Array.from(this.skipVotes) : [];
+    this.io.emit('room:presence', {
+      onlineUsers,
+      mentionUsers: this.getMentionDirectory(onlineUsers),
+      skipVotes: {
+        itemId: active?.currentItemId || null,
+        count: voterIds.length,
+        required: this.getSkipRequired(onlineUsers.length),
+        voterIds,
+      },
+    });
   }
 
   broadcastState(): void {
@@ -148,9 +192,36 @@ class RoomManager {
       .get();
   }
 
+  getSkipRequired(onlineCount: number): number {
+    return Math.max(2, Math.ceil(onlineCount / 2));
+  }
+
+  getMentionDirectory(onlineUsers: RoomSnapshot['onlineUsers']): RoomSnapshot['mentionUsers'] {
+    const onlineSet = new Set(onlineUsers.map((u) => u.userId));
+    const activeRows = db
+      .select({ id: users.id, name: users.name, role: users.role })
+      .from(users)
+      .where(eq(users.status, 'ACTIVE'))
+      .all();
+
+    return activeRows
+      .map((u) => ({
+        userId: u.id,
+        name: u.name,
+        role: u.role,
+        online: onlineSet.has(u.id),
+      }))
+      .sort((a, b) => {
+        if (a.online !== b.online) return a.online ? -1 : 1;
+        return a.name.localeCompare(b.name);
+      });
+  }
+
   getRoomSnapshot(): RoomSnapshot {
     const active = this.getActiveSessionRow();
     const onlineUsers = this.getOnlineUsers();
+    const mentionUsers = this.getMentionDirectory(onlineUsers);
+    const required = this.getSkipRequired(onlineUsers.length);
 
     if (!active) {
       return {
@@ -159,6 +230,8 @@ class RoomManager {
         queue: [],
         chat: [],
         onlineUsers,
+        mentionUsers,
+        skipVotes: { itemId: null, count: 0, required, voterIds: [] },
         userQuotaCounts: {},
       };
     }
@@ -212,6 +285,8 @@ class RoomManager {
       createdAt: msg.createdAt,
     }));
 
+    const voterIds = active.currentItemId ? Array.from(this.skipVotes) : [];
+
     return {
       serverTimeMs: Date.now(),
       session: {
@@ -221,6 +296,13 @@ class RoomManager {
       queue,
       chat,
       onlineUsers,
+      mentionUsers,
+      skipVotes: {
+        itemId: active.currentItemId,
+        count: voterIds.length,
+        required,
+        voterIds,
+      },
       userQuotaCounts,
     };
   }
@@ -296,6 +378,7 @@ class RoomManager {
 
     this.clearAutoAdvanceTimer();
     this.embedErrorReports.clear();
+    this.skipVotes.clear();
     this.broadcastState();
     this.broadcastToast('success', `Sesi baru "${title}" dibuka oleh ${createdBy.name}! Kuota reset ke 0/${maxSongsPerUser}.`);
     return this.getRoomSnapshot();
@@ -318,6 +401,7 @@ class RoomManager {
         patch.playbackStartedAtMs = null;
         patch.closedAt = Date.now();
         this.clearAutoAdvanceTimer();
+        this.skipVotes.clear();
       }
     }
 
@@ -338,6 +422,7 @@ class RoomManager {
     if (wasActive) {
       this.clearAutoAdvanceTimer();
       this.embedErrorReports.clear();
+      this.skipVotes.clear();
     }
 
     db.delete(sessions).where(eq(sessions.id, sessionId)).run();
@@ -580,6 +665,7 @@ class RoomManager {
     tx();
 
     this.embedErrorReports.delete(nextTrack.id);
+    this.skipVotes.clear();
     this.rearmAutoAdvanceTimer();
     this.broadcastState();
     return this.getRoomSnapshot();
@@ -671,6 +757,7 @@ class RoomManager {
     tx();
 
     this.embedErrorReports.delete(target.id);
+    this.skipVotes.clear();
     this.rearmAutoAdvanceTimer();
     this.broadcastState();
     return this.getRoomSnapshot();
@@ -731,6 +818,7 @@ class RoomManager {
     });
 
     const nextId = tx();
+    this.skipVotes.clear();
     if (nextId) {
       this.embedErrorReports.delete(nextId);
       this.rearmAutoAdvanceTimer();
@@ -846,11 +934,17 @@ class RoomManager {
     if (!active) return null;
 
     const text = (rawMessage || '').trim().slice(0, 500);
-    const imageUrl =
+    const isLocalUpload =
       typeof rawImageUrl === 'string' &&
-      /^\/api\/uploads\/[a-f0-9-]+\.(png|jpg|jpeg|webp|gif)$/.test(rawImageUrl)
-        ? rawImageUrl
-        : null;
+      /^\/api\/uploads\/[a-f0-9-]+\.(png|jpg|jpeg|webp|gif)$/.test(rawImageUrl);
+    const isVerifiedGiphy =
+      typeof rawImageUrl === 'string' &&
+      rawImageUrl.length <= 500 &&
+      !rawImageUrl.includes('..') &&
+      /^https:\/\/media\d*\.giphy\.com\/media\/[a-zA-Z0-9_/.-]+\.(gif|webp)(\?[^#\s]*)?$/.test(
+        rawImageUrl
+      );
+    const imageUrl = isLocalUpload || isVerifiedGiphy ? rawImageUrl : null;
 
     if (!text && !imageUrl) return null;
 
@@ -884,14 +978,44 @@ class RoomManager {
     return payload;
   }
 
+  toggleSkipVote(user: AuthUser): { skipped: boolean; snapshot: RoomSnapshot } {
+    const active = this.getActiveSessionRow();
+    if (!active || !active.currentItemId || active.playbackStatus === 'IDLE') {
+      const err = new Error('Belum ada lagu yang sedang diputar.');
+      (err as Error & { statusCode?: number }).statusCode = 400;
+      throw err;
+    }
+
+    if (this.skipVotes.has(user.id)) {
+      this.skipVotes.delete(user.id);
+      this.broadcastState();
+      return { skipped: false, snapshot: this.getRoomSnapshot() };
+    }
+
+    this.skipVotes.add(user.id);
+    const required = this.getSkipRequired(this.getOnlineUsers().length);
+
+    if (this.skipVotes.size >= required) {
+      const voteCount = this.skipVotes.size;
+      const cur = db
+        .select({ title: queueItems.title })
+        .from(queueItems)
+        .where(eq(queueItems.id, active.currentItemId))
+        .get();
+      const snapshot = this.skipToNext('SKIPPED');
+      this.broadcastToast(
+        'info',
+        `Lagu "${cur?.title || 'saat ini'}" dilewati lewat Vote Skip (${voteCount}/${required}).`
+      );
+      return { skipped: true, snapshot };
+    }
+
+    this.broadcastState();
+    return { skipped: false, snapshot: this.getRoomSnapshot() };
+  }
+
   sendReaction(user: AuthUser, emoji: string): void {
-    const allowed = new Set([
-      '🔥', '❤️', '😂', '🤣', '😍', '🤩', '🥳', '😎', '🤯', '😭', '💀', '🥹',
-      '😮‍💨', '🫠', '🫡', '👀', '😤', '🫶', '🙌', '👏', '👍', '👎', '🤝', '🤘',
-      '🎸', '🎵', '🎶', '🎧', '🎤', '🥁', '🎹', '🎺', '🔊', '📻', '💃', '🕺',
-      '✨', '⚡', '💥', '💯', '🚀', '👑', '🎉', '🎊', '☕', '🧋', '🍕', '🍻',
-    ]);
-    if (!allowed.has(emoji) || !this.io) return;
+    if (!ALLOWED_REACTION_EMOJIS.has(emoji) || !this.io) return;
     this.io.emit('room:reaction', {
       id: crypto.randomUUID(),
       emoji,

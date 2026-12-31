@@ -10,21 +10,53 @@ export const EMOJI_CATEGORIES: EmojiCategory[] = [
   {
     id: 'music',
     label: 'Musik',
-    emojis: ['🔥', '🎸', '🎵', '🎶', '🎧', '🎤', '🥁', '🎹', '🎺', '🔊', '📻', '💃', '🕺', '✨', '⚡', '💥'],
+    emojis: [
+      '🔥', '🎸', '🎵', '🎶', '🎧', '🎤', '🥁', '🎹',
+      '🎺', '🎷', '🎻', '🔊', '📻', '💃', '🕺', '⚡',
+      '✨', '💥', '🌟', '🪩', '🎙️', '🎼', '🎚️', '🎛️',
+    ],
   },
   {
     id: 'mood',
     label: 'Ekspresi',
-    emojis: ['😂', '🤣', '❤️', '😍', '🤩', '🥳', '😎', '🤯', '😭', '💀', '🥹', '😮‍💨', '🫠', '🫡', '👀', '😤'],
+    emojis: [
+      '😂', '🤣', '❤️', '🧡', '💛', '💚', '💙', '💜',
+      '🖤', '🤍', '😍', '🥰', '🤩', '🥳', '😎', '🤓',
+      '🤯', '😱', '😭', '😢', '🥺', '🥹', '😤', '😡',
+      '🤬', '😮‍💨', '😴', '🥱', '🫠', '🫡', '🤔', '🤨',
+      '😏', '😬', '🫣', '🤭', '🤫', '🥴', '😵‍💫', '🤒',
+    ],
+  },
+  {
+    id: 'meme',
+    label: 'Kocak',
+    emojis: [
+      '💀', '☠️', '🤡', '💩', '🗿', '👻', '👽', '🤖',
+      '🐸', '🐒', '🦆', '🐐', '🐍', '🦖', '💅', '🍿',
+      '🚩', '🧠', '🪦', '🆘', '👀', '👁️', '🙃', '🔥',
+    ],
   },
   {
     id: 'gesture',
     label: 'Gestur',
-    emojis: ['👏', '🙌', '🫶', '👍', '👎', '🤝', '🤘', '💯', '🚀', '👑', '🎉', '🎊', '☕', '🧋', '🍕', '🍻'],
+    emojis: [
+      '👏', '🙌', '🫶', '👍', '👎', '👌', '✌️', '🤞',
+      '🤟', '🤘', '🤙', '💪', '🙏', '🤝', '👊', '💯',
+      '🚀', '👑', '🏆', '🥇', '🎯', '🎉', '🎊', '🎈',
+    ],
+  },
+  {
+    id: 'office',
+    label: 'Kantor',
+    emojis: [
+      '☕', '🧋', '🍵', '🍺', '🍻', '🥂', '🍕', '🍔',
+      '🍟', '🍜', '🍗', '🍩', '🍰', '💻', '⌨️', '🔋',
+      '🔌', '🛌', '🏃', '💸', '📈', '📉', '✅', '❌',
+    ],
   },
 ];
 
-const ALL_EMOJIS = EMOJI_CATEGORIES.flatMap((c) => c.emojis);
+const ALL_EMOJIS = Array.from(new Set(EMOJI_CATEGORIES.flatMap((c) => c.emojis)));
 
 interface EmojiPickerPopoverProps {
   open: boolean;
@@ -78,14 +110,14 @@ export function EmojiPickerPopover({
   return (
     <div
       ref={containerRef}
-      className={`absolute ${positionClass} z-50 w-[276px] rounded-2xl bg-surface border border-ink/10 shadow-2xl p-2.5 select-none`}
+      className={`absolute ${positionClass} z-50 w-[304px] rounded-2xl bg-surface border border-ink/10 shadow-2xl p-2.5 select-none`}
     >
       {/* Category Filter Strip */}
-      <div className="flex items-center gap-1 pb-2 mb-2 border-b border-ink/[0.07]">
+      <div className="flex items-center gap-1 pb-2 mb-2 border-b border-ink/[0.07] overflow-x-auto">
         <button
           type="button"
           onClick={() => setTab('all')}
-          className={`rounded-lg px-2 py-1 text-[11px] font-semibold transition focus:outline-none ${
+          className={`rounded-lg px-2 py-1 text-[11px] font-semibold shrink-0 transition focus:outline-none ${
             tab === 'all' ? 'bg-ink text-white' : 'text-muted hover:text-ink hover:bg-paper'
           }`}
         >
@@ -96,7 +128,7 @@ export function EmojiPickerPopover({
             key={cat.id}
             type="button"
             onClick={() => setTab(cat.id)}
-            className={`rounded-lg px-2 py-1 text-[11px] font-semibold transition focus:outline-none ${
+            className={`rounded-lg px-2 py-1 text-[11px] font-semibold shrink-0 transition focus:outline-none ${
               tab === cat.id ? 'bg-ink text-white' : 'text-muted hover:text-ink hover:bg-paper'
             }`}
           >
@@ -106,10 +138,10 @@ export function EmojiPickerPopover({
       </div>
 
       {/* Emoji Grid */}
-      <div className="grid grid-cols-8 gap-0.5 max-h-[184px] overflow-y-auto">
+      <div className="grid grid-cols-8 gap-0.5 max-h-[212px] overflow-y-auto pr-0.5">
         {list.map((emoji) => (
           <button
-            key={emoji}
+            key={`${tab}-${emoji}`}
             type="button"
             onClick={() => {
               onSelect(emoji);

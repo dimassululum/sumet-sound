@@ -55,6 +55,20 @@ export interface OnlineUser {
   hasTv: boolean;
 }
 
+export interface MentionUser {
+  userId: string;
+  name: string;
+  role: UserRole;
+  online: boolean;
+}
+
+export interface SkipVoteState {
+  itemId: string | null;
+  count: number;
+  required: number;
+  voterIds: string[];
+}
+
 export interface ActiveSession {
   id: string;
   title: string;
@@ -76,6 +90,8 @@ export interface RoomSnapshot {
   queue: EnrichedQueueItem[];
   chat: EnrichedChatMessage[];
   onlineUsers: OnlineUser[];
+  mentionUsers: MentionUser[];
+  skipVotes: SkipVoteState;
   userQuotaCounts: Record<string, number>;
 }
 
@@ -130,4 +146,23 @@ export interface YouTubePreviewMeta {
   channelName: string;
   thumbnailUrl: string;
   durationSec: number | null;
+}
+
+export interface YouTubeSearchResult {
+  videoId: string;
+  canonicalUrl: string;
+  title: string;
+  channelName: string;
+  thumbnailUrl: string;
+  durationText: string;
+  durationSec: number | null;
+}
+
+export interface GiphyGifItem {
+  id: string;
+  title: string;
+  previewUrl: string;
+  url: string;
+  width: number;
+  height: number;
 }

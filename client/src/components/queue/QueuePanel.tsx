@@ -12,10 +12,18 @@ import {
   Loader2,
   Play,
   Plus,
+  Search,
   Trash2,
+  X,
   XCircle,
 } from 'lucide-react';
-import type { ActiveSession, AuthUser, EnrichedQueueItem, YouTubePreviewMeta } from '../../types';
+import type {
+  ActiveSession,
+  AuthUser,
+  EnrichedQueueItem,
+  YouTubePreviewMeta,
+  YouTubeSearchResult,
+} from '../../types';
 import { api, ApiError } from '../../lib/api';
 import { formatTime } from '../../lib/format';
 
@@ -26,6 +34,8 @@ interface QueuePanelProps {
   usedQuota: number;
   onNotify: (level: 'info' | 'warning' | 'success' | 'error', msg: string) => void;
 }
+
+const YOUTUBE_URL_PATTERN = /(youtu\.be\/|youtube\.com\/|music\.youtube\.com\/)/i;
 
 async function fetchBrowserNoembed(
   rawUrl: string
@@ -60,9 +70,14 @@ export function QueuePanel({
   usedQuota,
   onNotify,
 }: QueuePanelProps) {
-  const [url, setUrl] = useState('');
+  const [input, setInput] = useState('');
   const [preview, setPreview] = useState<YouTubePreviewMeta | null>(null);
   const [previewLoading, setPreviewLoading] = useState(false);
+
+  const [searchResults, setSearchResults] = useState<YouTubeSearchResult[]>([]);
+  const [searchLoading, setSearchLoading] = useState(false);
+  const [addingVideoId, setAddingVideoId] = useState<string | null>(null);
+
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [showHistory, setShowHistory] = useState(false);
@@ -72,17 +87,25 @@ export function QueuePanel({
   const quotaFull = usedQuota >= maxQuota;
   const isLockedForMe = session.status === 'LOCKED' && !isHost;
 
+  const isUrlInput = YOUTUBE_URL_PATTERN.test(input.trim());
+
   const upcoming = queue.filter((q) => q.status === 'QUEUED');
   const history = queue.filter((q) =>
     ['PLAYED', 'SKIPPED', 'ERROR_UNEMBEDDABLE'].includes(q.status)
   );
+  const existingVideoIds = new Set(
+    queue
+      .filter((q) => ['QUEUED', 'PLAYING', 'PLAYED', 'SKIPPED'].includes(q.status))
+      .map((q) => q.youtubeVideoId)
+  );
 
-  const handlePreview = async (inputUrl: string) => {
-    const trimmed = inputUrl.trim();
-    if (!trimmed || !/youtu(\.be|be\.com)/i.test(trimmed)) {
+  const handlePreview = async (rawUrl: string) => {
+    const trimmed = rawUrl.trim();
+    if (!trimmed || !YOUTUBE_URL_PATTERN.test(trimmed)) {
       setPreview(null);
       return;
     }
+    setSearchResults([]);
     setPreviewLoading(true);
     setErrorMsg(null);
     try {
@@ -112,19 +135,51 @@ export function QueuePanel({
     try {
       const text = await navigator.clipboard.readText();
       if (text?.trim()) {
-        setUrl(text.trim());
+        setInput(text.trim());
         setErrorMsg(null);
-        void handlePreview(text.trim());
+        if (YOUTUBE_URL_PATTERN.test(text.trim())) {
+          void handlePreview(text.trim());
+        }
       }
     } catch {
       onNotify('info', 'Tekan Command+V / Ctrl+V langsung di kolom input.');
     }
   };
 
-  const handleAddSong = async (e: React.FormEvent) => {
+  const handleSearch = async (query: string) => {
+    if (query.length < 2) {
+      setErrorMsg('Ketik minimal 2 karakter untuk mencari lagu.');
+      return;
+    }
+    setPreview(null);
+    setErrorMsg(null);
+    setSearchLoading(true);
+    try {
+      const res = await api.room.searchSongs(query);
+      setSearchResults(res.results);
+      if (res.results.length === 0) {
+        setErrorMsg('Tidak ada hasil YouTube untuk kata kunci tersebut.');
+      }
+    } catch (err) {
+      setSearchResults([]);
+      setErrorMsg(err instanceof Error ? err.message : 'Gagal mencari lagu.');
+    } finally {
+      setSearchLoading(false);
+    }
+  };
+
+  const handleSubmitForm = async (e: React.FormEvent) => {
     e.preventDefault();
-    const trimmed = url.trim();
-    if (!trimmed || submitting) return;
+    const trimmed = input.trim();
+    if (!trimmed || submitting || searchLoading) return;
+
+    // Non-URL text -> Search YouTube on Enter / Click Cari!
+    if (!YOUTUBE_URL_PATTERN.test(trimmed)) {
+      await handleSearch(trimmed);
+      return;
+    }
+
+    // URL -> Add directly to queue
     setSubmitting(true);
     setErrorMsg(null);
     try {
@@ -145,14 +200,37 @@ export function QueuePanel({
         url: trimmed,
         title: titleHint,
         channelName: channelHint,
+        durationSec: preview?.durationSec ?? null,
       });
-      setUrl('');
+      setInput('');
       setPreview(null);
+      setSearchResults([]);
       onNotify('success', `"${res.item.title}" masuk antrean.`);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Gagal menambahkan lagu.');
     } finally {
       setSubmitting(false);
+    }
+  };
+
+  const handlePickSearchResult = async (result: YouTubeSearchResult) => {
+    if (addingVideoId || quotaFull || isLockedForMe) return;
+    setAddingVideoId(result.videoId);
+    setErrorMsg(null);
+    try {
+      const res = await api.room.addSong({
+        url: result.canonicalUrl,
+        title: result.title,
+        channelName: result.channelName,
+        durationSec: result.durationSec,
+      });
+      setInput('');
+      setSearchResults([]);
+      onNotify('success', `"${res.item.title}" masuk antrean.`);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Gagal menambahkan lagu.');
+    } finally {
+      setAddingVideoId(null);
     }
   };
 
@@ -225,36 +303,45 @@ export function QueuePanel({
           </div>
         </div>
 
-        {/* Clean Request Bar with 1-Click Paste */}
-        <form onSubmit={handleAddSong} className="space-y-2.5">
+        {/* Hybrid Search + URL Request Bar */}
+        <form onSubmit={(e) => void handleSubmitForm(e)} className="space-y-2.5">
           <div className="flex items-center gap-1.5 rounded-xl bg-paper border border-ink/[0.09] p-1.5 focus-within:border-ink/30 focus-within:bg-surface transition">
-            <Link2 className="w-4 h-4 text-faint ml-2 shrink-0" />
+            {isUrlInput ? (
+              <Link2 className="w-4 h-4 text-vermilion ml-2 shrink-0" />
+            ) : (
+              <Search className="w-4 h-4 text-faint ml-2 shrink-0" />
+            )}
             <input
               type="text"
-              value={url}
+              value={input}
               disabled={quotaFull || isLockedForMe || submitting}
               onChange={(e) => {
-                setUrl(e.target.value);
+                setInput(e.target.value);
                 setErrorMsg(null);
-                if (!e.target.value.trim()) setPreview(null);
+                if (!e.target.value.trim()) {
+                  setPreview(null);
+                  setSearchResults([]);
+                }
               }}
               onPaste={(e) => {
                 const pasted = e.clipboardData.getData('text');
-                if (pasted) setTimeout(() => void handlePreview(pasted), 30);
+                if (pasted && YOUTUBE_URL_PATTERN.test(pasted)) {
+                  setTimeout(() => void handlePreview(pasted), 30);
+                }
               }}
               onBlur={() => {
-                if (url.trim() && !preview) void handlePreview(url);
+                if (input.trim() && isUrlInput && !preview) void handlePreview(input);
               }}
               placeholder={
                 isLockedForMe
                   ? 'Input dikunci'
                   : quotaFull
                     ? `Kuota penuh (${maxQuota}/${maxQuota})`
-                    : 'Link YouTube...'
+                    : 'Cari lagu atau tempel link YouTube...'
               }
               className="flex-1 min-w-0 bg-transparent px-1.5 py-1 text-xs text-ink placeholder:text-faint focus:outline-none disabled:opacity-50"
             />
-            {!url && !quotaFull && !isLockedForMe && (
+            {!input && !quotaFull && !isLockedForMe && (
               <button
                 type="button"
                 onClick={() => void handleQuickPaste()}
@@ -265,17 +352,38 @@ export function QueuePanel({
                 <span className="hidden sm:inline">Paste</span>
               </button>
             )}
+            {input && (
+              <button
+                type="button"
+                onClick={() => {
+                  setInput('');
+                  setPreview(null);
+                  setSearchResults([]);
+                  setErrorMsg(null);
+                }}
+                className="p-1 rounded-lg text-faint hover:text-ink transition shrink-0"
+                title="Bersihkan"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            )}
             <button
               type="submit"
-              disabled={!url.trim() || quotaFull || isLockedForMe || submitting}
-              className="inline-flex items-center gap-1 rounded-lg bg-vermilion hover:bg-vermilion-hover disabled:opacity-35 px-3 py-1.5 text-xs font-bold text-white transition shrink-0"
+              disabled={!input.trim() || quotaFull || isLockedForMe || submitting || searchLoading}
+              className={`inline-flex items-center gap-1 rounded-lg disabled:opacity-35 px-3 py-1.5 text-xs font-bold text-white transition shrink-0 ${
+                isUrlInput
+                  ? 'bg-vermilion hover:bg-vermilion-hover'
+                  : 'bg-ink hover:bg-ink/85'
+              }`}
             >
-              {submitting ? (
+              {submitting || searchLoading ? (
                 <Loader2 className="w-3.5 h-3.5 animate-spin" />
-              ) : (
+              ) : isUrlInput ? (
                 <Plus className="w-3.5 h-3.5" />
+              ) : (
+                <Search className="w-3.5 h-3.5" />
               )}
-              <span>Tambah</span>
+              <span>{isUrlInput ? 'Tambah' : 'Cari'}</span>
             </button>
           </div>
 
@@ -300,6 +408,68 @@ export function QueuePanel({
                   {preview.durationSec ? ` · ${formatTime(preview.durationSec)}` : ''}
                 </p>
               </div>
+            </div>
+          )}
+
+          {/* YouTube Search Results List */}
+          {searchResults.length > 0 && (
+            <div className="rounded-xl bg-paper border border-ink/[0.09] overflow-hidden">
+              <div className="flex items-center justify-between px-3 py-1.5 border-b border-ink/[0.07]">
+                <span className="text-[11px] font-semibold text-muted">
+                  Hasil YouTube ({searchResults.length})
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setSearchResults([])}
+                  className="text-[11px] font-semibold text-muted hover:text-ink"
+                >
+                  Tutup
+                </button>
+              </div>
+              <ul className="divide-y divide-ink/[0.06] max-h-60 overflow-y-auto">
+                {searchResults.map((res) => {
+                  const alreadyInSession = existingVideoIds.has(res.videoId);
+                  const isAdding = addingVideoId === res.videoId;
+                  return (
+                    <li key={res.videoId}>
+                      <button
+                        type="button"
+                        disabled={alreadyInSession || Boolean(addingVideoId) || quotaFull}
+                        onClick={() => void handlePickSearchResult(res)}
+                        className="w-full flex items-center gap-2.5 px-2.5 py-2 text-left hover:bg-surface disabled:opacity-50 transition"
+                      >
+                        <img
+                          src={res.thumbnailUrl}
+                          alt={res.title}
+                          className="w-14 h-9 rounded-lg object-cover shrink-0 bg-subtle"
+                        />
+                        <div className="min-w-0 flex-1">
+                          <p className="text-xs font-semibold text-ink truncate" title={res.title}>
+                            {res.title}
+                          </p>
+                          <p className="text-[11px] text-muted truncate">
+                            {res.channelName} ·{' '}
+                            <span className="font-mono">{res.durationText}</span>
+                          </p>
+                        </div>
+                        <span className="shrink-0">
+                          {alreadyInSession ? (
+                            <span className="text-[10px] font-semibold text-faint px-1.5">
+                              Sudah ada
+                            </span>
+                          ) : isAdding ? (
+                            <Loader2 className="w-4 h-4 animate-spin text-vermilion" />
+                          ) : (
+                            <span className="inline-flex h-7 w-7 items-center justify-center rounded-lg bg-vermilion-soft text-vermilion">
+                              <Plus className="w-3.5 h-3.5" />
+                            </span>
+                          )}
+                        </span>
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
             </div>
           )}
 
@@ -353,7 +523,7 @@ export function QueuePanel({
                     </span>
                   )}
 
-                  {/* Clean Hover-Revealed Actions (Always visible on touch/mobile) */}
+                  {/* Clean Hover-Revealed Actions */}
                   <div className="flex items-center gap-0.5 shrink-0 sm:opacity-0 sm:group-hover:opacity-100 focus-within:opacity-100 transition">
                     {isHost && (
                       <>

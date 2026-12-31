@@ -3,12 +3,14 @@ import type {
   AdminUsersResponse,
   AuthUser,
   EnrichedQueueItem,
+  GiphyGifItem,
   RoomSnapshot,
   SessionHistorySummary,
   SessionStatus,
   UserRole,
   UserStatus,
   YouTubePreviewMeta,
+  YouTubeSearchResult,
 } from '../types';
 
 export class ApiError extends Error {
@@ -113,12 +115,21 @@ export const api = {
       }),
     deleteSession: (id: string) =>
       request<{ ok: boolean }>(`/api/sessions/${id}`, { method: 'DELETE' }),
+    searchSongs: (q: string) =>
+      request<{ results: YouTubeSearchResult[] }>(
+        `/api/queue/search?q=${encodeURIComponent(q)}`
+      ),
     previewSong: (url: string) =>
       request<{ metadata: YouTubePreviewMeta }>('/api/queue/preview', {
         method: 'POST',
         body: JSON.stringify({ url }),
       }),
-    addSong: (payload: { url: string; title?: string; channelName?: string }) =>
+    addSong: (payload: {
+      url: string;
+      title?: string;
+      channelName?: string;
+      durationSec?: number | null;
+    }) =>
       request<{ item: EnrichedQueueItem }>('/api/queue', {
         method: 'POST',
         body: JSON.stringify(payload),
@@ -140,11 +151,19 @@ export const api = {
       }),
     playItem: (id: string) =>
       request<RoomSnapshot>(`/api/playback/play-item/${id}`, { method: 'POST' }),
+    voteSkip: () =>
+      request<{ skipped: boolean; snapshot: RoomSnapshot }>('/api/playback/vote-skip', {
+        method: 'POST',
+      }),
     uploadChatImage: (dataUrl: string) =>
       request<{ imageUrl: string }>('/api/chat/image', {
         method: 'POST',
         body: JSON.stringify({ dataUrl }),
       }),
+    searchGifs: (q?: string) =>
+      request<{ items: GiphyGifItem[] }>(
+        q?.trim() ? `/api/chat/gifs?q=${encodeURIComponent(q.trim())}` : '/api/chat/gifs'
+      ),
   },
 
   admin: {

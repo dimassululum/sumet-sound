@@ -11,8 +11,10 @@ import { requireAuth, requireRole } from '../middleware/auth.js';
 import {
   extractYouTubeVideoId,
   fetchYouTubeMetadata,
+  searchYouTubeVideos,
   YouTubeValidationError,
 } from '../services/youtubeService.js';
+import { fetchGiphyGifs, GiphyServiceError } from '../services/giphyService.js';
 import { roomManager } from '../services/roomManager.js';
 
 export const sessionsRouter = Router();
@@ -123,6 +125,31 @@ const urlSchema = z.object({
   url: z.string().trim().min(1, 'Link YouTube wajib diisi'),
   title: z.string().trim().max(200).optional(),
   channelName: z.string().trim().max(100).optional(),
+  durationSec: z.number().int().min(1).max(86400).optional().nullable(),
+});
+
+sessionsRouter.get('/queue/search', async (req, res) => {
+  const q = typeof req.query.q === 'string' ? req.query.q.trim() : '';
+  if (q.length < 2) {
+    res.status(400).json({ error: 'Ketik minimal 2 karakter untuk mencari lagu.' });
+    return;
+  }
+  if (q.length > 100) {
+    res.status(400).json({ error: 'Kata kunci terlalu panjang.' });
+    return;
+  }
+
+  try {
+    const results = await searchYouTubeVideos(q, 6);
+    res.json({ results });
+  } catch (err) {
+    console.error('[YouTube Search Error]', err);
+    if (err instanceof YouTubeValidationError) {
+      res.status(err.statusCode).json({ error: err.message });
+      return;
+    }
+    res.status(502).json({ error: 'Gagal mencari video YouTube. Coba lagi atau tempel link langsung.' });
+  }
 });
 
 sessionsRouter.post('/queue/preview', async (req, res) => {
@@ -171,6 +198,7 @@ sessionsRouter.post('/queue', async (req, res) => {
     const meta = await fetchYouTubeMetadata(videoId, {
       title: parsed.data.title,
       channelName: parsed.data.channelName,
+      durationSec: parsed.data.durationSec ?? null,
     });
     const item = roomManager.addSongToActiveSession(req.user!, meta);
     res.status(201).json({ item });
@@ -256,6 +284,32 @@ sessionsRouter.post('/playback/play-item/:id', requireRole('ADMIN', 'HOST'), (re
   } catch (err) {
     const statusCode = (err as Error & { statusCode?: number }).statusCode || 400;
     res.status(statusCode).json({ error: (err as Error).message });
+  }
+});
+
+// === Vote-to-Skip (Any Authenticated Listener) ===
+sessionsRouter.post('/playback/vote-skip', (req, res) => {
+  try {
+    const result = roomManager.toggleSkipVote(req.user!);
+    res.json(result);
+  } catch (err) {
+    const statusCode = (err as Error & { statusCode?: number }).statusCode || 400;
+    res.status(statusCode).json({ error: (err as Error).message });
+  }
+});
+
+// === GIPHY Trending & Search Proxy (Cached + SFW) ===
+sessionsRouter.get('/chat/gifs', async (req, res) => {
+  const q = typeof req.query.q === 'string' ? req.query.q.trim().slice(0, 80) : '';
+  try {
+    const items = await fetchGiphyGifs(q);
+    res.json({ items });
+  } catch (err) {
+    if (err instanceof GiphyServiceError) {
+      res.status(err.statusCode).json({ error: err.message });
+      return;
+    }
+    res.status(502).json({ error: 'Gagal memuat GIF.' });
   }
 });
 

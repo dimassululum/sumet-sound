@@ -1,13 +1,16 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { ImagePlus, Loader2, MessageSquare, Send, Smile, X } from 'lucide-react';
-import type { EnrichedChatMessage } from '../../types';
+import type { EnrichedChatMessage, MentionUser } from '../../types';
 import { api } from '../../lib/api';
 import { formatClockTime, getInitials } from '../../lib/format';
 import { EmojiPickerPopover } from '../EmojiPickerPopover';
+import { GifPickerPopover } from '../GifPickerPopover';
 
 interface LiveChatPanelProps {
   messages: EnrichedChatMessage[];
   currentUserId: string;
+  currentUserName: string;
+  mentionUsers: MentionUser[];
   onSend: (msg: string, imageUrl?: string | null) => void;
   onNotify?: (level: 'info' | 'warning' | 'success' | 'error', msg: string) => void;
   disabled?: boolean;
@@ -20,6 +23,10 @@ const ALLOWED_IMAGE_TYPES = new Set([
   'image/webp',
   'image/gif',
 ]);
+
+function escapeRegex(str: string): string {
+  return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
 
 async function prepareImageDataUrl(file: File): Promise<string> {
   if (!ALLOWED_IMAGE_TYPES.has(file.type)) {
@@ -39,12 +46,10 @@ async function prepareImageDataUrl(file: File): Promise<string> {
     reader.readAsDataURL(file);
   });
 
-  // Keep animated GIFs or already-small images untouched
   if (file.type === 'image/gif' || file.size <= 700 * 1024) {
     return rawDataUrl;
   }
 
-  // Downscale large screenshots/photos cleanly via canvas for snappy office chat
   return new Promise<string>((resolve) => {
     const img = new Image();
     img.onload = () => {
@@ -65,24 +70,46 @@ async function prepareImageDataUrl(file: File): Promise<string> {
       }
       ctx.drawImage(img, 0, 0, width, height);
       const compressed = canvas.toDataURL('image/webp', 0.84);
-      resolve(compressed.startsWith('data:image/webp') ? compressed : canvas.toDataURL('image/jpeg', 0.85));
+      resolve(
+        compressed.startsWith('data:image/webp') ? compressed : canvas.toDataURL('image/jpeg', 0.85)
+      );
     };
     img.onerror = () => resolve(rawDataUrl);
     img.src = rawDataUrl;
   });
 }
 
+function findActiveMention(
+  text: string,
+  cursorPos: number
+): { start: number; query: string } | null {
+  const before = text.slice(0, cursorPos);
+  const atIndex = before.lastIndexOf('@');
+  if (atIndex === -1) return null;
+  // Require start of string or whitespace before '@'
+  if (atIndex > 0 && !/\s/.test(before[atIndex - 1])) return null;
+  const query = before.slice(atIndex + 1);
+  if (query.length > 30 || /\n/.test(query)) return null;
+  return { start: atIndex, query };
+}
+
 export function LiveChatPanel({
   messages,
   currentUserId,
+  currentUserName,
+  mentionUsers,
   onSend,
   onNotify,
   disabled,
 }: LiveChatPanelProps) {
   const [text, setText] = useState('');
+  const [cursorPos, setCursorPos] = useState(0);
+  const [mentionIdx, setMentionIdx] = useState(0);
+  const [dismissedAtIndex, setDismissedAtIndex] = useState<number | null>(null);
   const [pendingImage, setPendingImage] = useState<string | null>(null);
   const [uploading, setUploading] = useState(false);
   const [emojiOpen, setEmojiOpen] = useState(false);
+  const [gifOpen, setGifOpen] = useState(false);
   const [lightboxUrl, setLightboxUrl] = useState<string | null>(null);
 
   const endRef = useRef<HTMLDivElement | null>(null);
@@ -101,6 +128,58 @@ export function LiveChatPanel({
     document.addEventListener('keydown', onKey);
     return () => document.removeEventListener('keydown', onKey);
   }, [lightboxUrl]);
+
+  // Build mention regex sorted by longest nickname first so multi-word nicknames match cleanly!
+  const mentionRegex = useMemo(() => {
+    const names = Array.from(
+      new Set([currentUserName, ...mentionUsers.map((u) => u.name)].filter(Boolean))
+    ).sort((a, b) => b.length - a.length);
+    if (names.length === 0) return null;
+    const pattern = names.map((n) => `@${escapeRegex(n)}`).join('|');
+    return new RegExp(`(${pattern})(?=$|[\\s.,!?;:)])`, 'gi');
+  }, [mentionUsers, currentUserName]);
+
+  const activeMention = useMemo(() => {
+    const found = findActiveMention(text, cursorPos);
+    if (!found) return null;
+    if (dismissedAtIndex !== null && found.start === dismissedAtIndex) return null;
+    // Also auto-close if user finished typing a full nickname followed by a space
+    if (/\s$/.test(found.query)) {
+      const trimmed = found.query.trim().toLowerCase();
+      if (mentionUsers.some((u) => u.name.toLowerCase() === trimmed)) {
+        return null;
+      }
+    }
+    return found;
+  }, [text, cursorPos, dismissedAtIndex, mentionUsers]);
+
+  const mentionSuggestions = useMemo(() => {
+    if (!activeMention) return [];
+    const q = activeMention.query.trim().toLowerCase();
+    return mentionUsers
+      .filter((u) => !q || u.name.toLowerCase().includes(q))
+      .slice(0, 6);
+  }, [activeMention, mentionUsers]);
+
+  useEffect(() => {
+    setMentionIdx(0);
+  }, [activeMention?.query]);
+
+  const insertMention = (picked: MentionUser) => {
+    if (!activeMention) return;
+    const before = text.slice(0, activeMention.start);
+    const after = text.slice(cursorPos);
+    const inserted = `@${picked.name} `;
+    const nextText = `${before}${inserted}${after}`;
+    const nextPos = before.length + inserted.length;
+    setDismissedAtIndex(activeMention.start);
+    setText(nextText);
+    setCursorPos(nextPos);
+    requestAnimationFrame(() => {
+      inputRef.current?.focus();
+      inputRef.current?.setSelectionRange(nextPos, nextPos);
+    });
+  };
 
   const attachImageFile = async (file: File) => {
     try {
@@ -142,12 +221,32 @@ export function LiveChatPanel({
     const start = el.selectionStart ?? text.length;
     const end = el.selectionEnd ?? text.length;
     const next = text.slice(0, start) + emoji + text.slice(end);
+    const pos = start + emoji.length;
     setText(next);
+    setCursorPos(pos);
     requestAnimationFrame(() => {
       el.focus();
-      const pos = start + emoji.length;
       el.setSelectionRange(pos, pos);
     });
+  };
+
+  const handleInputKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (mentionSuggestions.length === 0) return;
+
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      setMentionIdx((i) => (i + 1) % mentionSuggestions.length);
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      setMentionIdx((i) => (i - 1 + mentionSuggestions.length) % mentionSuggestions.length);
+    } else if (e.key === 'Enter' || e.key === 'Tab') {
+      e.preventDefault();
+      const chosen = mentionSuggestions[mentionIdx];
+      if (chosen) insertMention(chosen);
+    } else if (e.key === 'Escape') {
+      e.preventDefault();
+      if (activeMention) setDismissedAtIndex(activeMention.start);
+    }
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -165,6 +264,8 @@ export function LiveChatPanel({
       }
       onSend(trimmed, uploadedUrl);
       setText('');
+      setCursorPos(0);
+      setDismissedAtIndex(null);
       setPendingImage(null);
       setEmojiOpen(false);
     } catch (err) {
@@ -172,6 +273,33 @@ export function LiveChatPanel({
     } finally {
       setUploading(false);
     }
+  };
+
+  const renderMessageText = (raw: string, isMine: boolean) => {
+    if (!mentionRegex) return raw;
+    const parts = raw.split(mentionRegex);
+    return parts.map((part, i) => {
+      if (!part) return null;
+      if (part.startsWith('@') && part.length > 1 && i % 2 === 1) {
+        const mentionedName = part.slice(1).toLowerCase();
+        const isMeMentioned = mentionedName === currentUserName.toLowerCase();
+        return (
+          <span
+            key={i}
+            className={`inline-block rounded px-1 py-0.2 font-bold ${
+              isMeMentioned
+                ? 'bg-vermilion text-white'
+                : isMine
+                  ? 'bg-white/20 text-white'
+                  : 'bg-ink/10 text-ink'
+            }`}
+          >
+            {part}
+          </span>
+        );
+      }
+      return <span key={i}>{part}</span>;
+    });
   };
 
   return (
@@ -192,6 +320,13 @@ export function LiveChatPanel({
           ) : (
             messages.map((msg) => {
               const isMine = msg.userId === currentUserId;
+              const mentionsMe =
+                !isMine &&
+                Boolean(
+                  msg.message &&
+                    msg.message.toLowerCase().includes(`@${currentUserName.toLowerCase()}`)
+                );
+
               return (
                 <div
                   key={msg.id}
@@ -225,7 +360,9 @@ export function LiveChatPanel({
                           ? 'bg-transparent'
                           : isMine
                             ? 'bg-ink text-white rounded-tr-sm'
-                            : 'bg-paper text-ink border border-ink/[0.06] rounded-tl-sm'
+                            : mentionsMe
+                              ? 'bg-vermilion-soft/75 text-ink border border-vermilion/30 rounded-tl-sm'
+                              : 'bg-paper text-ink border border-ink/[0.06] rounded-tl-sm'
                       }`}
                     >
                       {msg.imageUrl && (
@@ -248,7 +385,7 @@ export function LiveChatPanel({
                       )}
                       {msg.message && (
                         <p className="px-3.5 py-2 text-[13px] leading-relaxed break-words whitespace-pre-wrap">
-                          {msg.message}
+                          {renderMessageText(msg.message, isMine)}
                         </p>
                       )}
                     </div>
@@ -289,12 +426,47 @@ export function LiveChatPanel({
           onSubmit={(e) => void handleSubmit(e)}
           className="px-3.5 py-3 border-t border-ink/[0.07] bg-surface rounded-b-2xl flex items-center gap-1.5 relative"
         >
+          {/* @Mention Autocomplete Popover */}
+          {mentionSuggestions.length > 0 && (
+            <div className="absolute left-3.5 right-3.5 bottom-full mb-2 z-50 rounded-2xl bg-surface border border-ink/10 shadow-2xl p-1.5">
+              {mentionSuggestions.map((u, idx) => (
+                <button
+                  key={u.userId}
+                  type="button"
+                  onMouseDown={(e) => {
+                    e.preventDefault();
+                    insertMention(u);
+                  }}
+                  className={`w-full flex items-center justify-between gap-2 rounded-xl px-2.5 py-1.5 text-left text-xs transition ${
+                    idx === mentionIdx ? 'bg-paper font-bold text-ink' : 'text-ink hover:bg-paper/60'
+                  }`}
+                >
+                  <span className="flex items-center gap-2 min-w-0">
+                    <span className="relative flex h-6 w-6 items-center justify-center rounded-full bg-subtle text-[10px] font-bold text-ink shrink-0">
+                      {getInitials(u.name)}
+                      {u.online && (
+                        <span className="absolute -bottom-0.5 -right-0.5 h-2 w-2 rounded-full bg-emerald-500 ring-2 ring-surface" />
+                      )}
+                    </span>
+                    <span className="truncate">{u.name}</span>
+                  </span>
+                  {u.role !== 'MEMBER' && (
+                    <span className="text-[10px] font-bold text-vermilion shrink-0">DJ</span>
+                  )}
+                </button>
+              ))}
+            </div>
+          )}
+
           {/* Emoji Button + Pop-Up */}
           <div className="relative">
             <button
               type="button"
               disabled={disabled}
-              onClick={() => setEmojiOpen((o) => !o)}
+              onClick={() => {
+                setGifOpen(false);
+                setEmojiOpen((o) => !o);
+              }}
               className={`p-2 rounded-xl transition focus:outline-none disabled:opacity-35 ${
                 emojiOpen ? 'bg-ink text-white' : 'text-muted hover:text-ink hover:bg-paper'
               }`}
@@ -310,6 +482,30 @@ export function LiveChatPanel({
               closeOnSelect={false}
               placement="top"
               align="left"
+            />
+          </div>
+
+          {/* GIF Button + Pop-Up */}
+          <div className="relative">
+            <button
+              type="button"
+              disabled={disabled || uploading}
+              onClick={() => {
+                setEmojiOpen(false);
+                setGifOpen((o) => !o);
+              }}
+              className={`px-2 py-1.5 rounded-xl font-mono text-[11px] font-extrabold tracking-tight transition focus:outline-none disabled:opacity-35 ${
+                gifOpen ? 'bg-ink text-white' : 'text-muted hover:text-ink hover:bg-paper'
+              }`}
+              title="Cari & kirim GIF (GIPHY)"
+            >
+              GIF
+            </button>
+
+            <GifPickerPopover
+              open={gifOpen}
+              onClose={() => setGifOpen(false)}
+              onSelect={(gif) => onSend('', gif.url)}
             />
           </div>
 
@@ -331,16 +527,30 @@ export function LiveChatPanel({
             className="hidden"
           />
 
-          {/* Text + Paste Input */}
+          {/* Text + Paste + @Mention Input */}
           <input
             ref={inputRef}
             type="text"
             maxLength={500}
             disabled={disabled || uploading}
             value={text}
-            onChange={(e) => setText(e.target.value)}
+            onChange={(e) => {
+              const nextVal = e.target.value;
+              const nextCur = e.target.selectionStart ?? nextVal.length;
+              setText(nextVal);
+              setCursorPos(nextCur);
+              if (dismissedAtIndex !== null) {
+                const curMention = findActiveMention(nextVal, nextCur);
+                if (!curMention || curMention.start !== dismissedAtIndex) {
+                  setDismissedAtIndex(null);
+                }
+              }
+            }}
+            onClick={(e) => setCursorPos(e.currentTarget.selectionStart ?? text.length)}
+            onKeyUp={(e) => setCursorPos(e.currentTarget.selectionStart ?? text.length)}
+            onKeyDown={handleInputKeyDown}
             onPaste={handlePaste}
-            placeholder={disabled ? 'Tunggu sesi aktif...' : 'Tulis pesan atau paste gambar...'}
+            placeholder={disabled ? 'Tunggu sesi aktif...' : 'Tulis pesan, @mention, atau paste gambar...'}
             className="flex-1 min-w-0 rounded-xl bg-paper border border-ink/[0.09] px-3 py-2 text-xs text-ink placeholder:text-faint focus:bg-surface focus:border-ink/30 focus:outline-none transition"
           />
 

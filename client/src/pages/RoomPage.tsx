@@ -66,6 +66,8 @@ export function RoomPage({
           <LiveChatPanel
             messages={chat}
             currentUserId={user.id}
+            currentUserName={user.name}
+            mentionUsers={snapshot?.mentionUsers || []}
             onSend={onSendChat}
             onNotify={onNotify}
             disabled={!session}

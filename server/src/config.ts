@@ -27,4 +27,5 @@ export const config = {
   youtubeApiKey: (process.env.YOUTUBE_API_KEY || '').trim(),
   resendApiKey: (process.env.RESEND_API_KEY || '').trim(),
   resendFrom: (process.env.RESEND_FROM || 'Sumet Sound <noreply@dimass.web.id>').trim(),
+  giphyApiKey: (process.env.GIPHY_API_KEY || '').trim(),
 };

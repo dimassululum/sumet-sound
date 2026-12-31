@@ -10,8 +10,14 @@ import {
   SmilePlus,
   Volume2,
   VolumeX,
+  Vote,
 } from 'lucide-react';
-import type { ActiveSession, EnrichedQueueItem, FloatingReaction } from '../../types';
+import type {
+  ActiveSession,
+  EnrichedQueueItem,
+  FloatingReaction,
+  SkipVoteState,
+} from '../../types';
 import { formatTime } from '../../lib/format';
 import { EmojiPickerPopover } from '../EmojiPickerPopover';
 
@@ -95,6 +101,8 @@ interface YouTubeSyncPlayerProps {
   queuedCount?: number;
   clockOffsetMs: number;
   isHost: boolean;
+  currentUserId?: string;
+  skipVotes?: SkipVoteState;
   isMini?: boolean;
   isTvMode?: boolean;
   onToggleMini?: () => void;
@@ -103,6 +111,7 @@ interface YouTubeSyncPlayerProps {
   onPlay?: () => Promise<void>;
   onPause?: () => Promise<void>;
   onSkip?: () => Promise<void>;
+  onVoteSkip?: () => Promise<void>;
   onReportMeta: (itemId: string, durationSec?: number, title?: string) => void;
   onTrackEnded: (itemId: string) => void;
   onEmbedError: (itemId: string, errorCode: number) => void;
@@ -115,6 +124,8 @@ export function YouTubeSyncPlayer({
   queuedCount = 0,
   clockOffsetMs,
   isHost,
+  currentUserId,
+  skipVotes,
   isMini = false,
   isTvMode = false,
   onToggleMini,
@@ -123,6 +134,7 @@ export function YouTubeSyncPlayer({
   onPlay,
   onPause,
   onSkip,
+  onVoteSkip,
   onReportMeta,
   onTrackEnded,
   onEmbedError,
@@ -442,6 +454,15 @@ export function YouTubeSyncPlayer({
   const isPlaying = session?.playbackStatus === 'PLAYING';
   const isPaused = session?.playbackStatus === 'PAUSED';
   const showAutoplayOverlay = Boolean(currentTrack && isPlaying && !audioUnlocked);
+  const hasVotedSkip = Boolean(
+    currentUserId &&
+      currentTrack &&
+      skipVotes?.itemId === currentTrack.id &&
+      skipVotes.voterIds.includes(currentUserId)
+  );
+  const skipVoteCount =
+    currentTrack && skipVotes?.itemId === currentTrack.id ? skipVotes.count : 0;
+  const skipVoteRequired = skipVotes?.required ?? 2;
 
   const handleProgressBarClick = (e: React.MouseEvent<HTMLDivElement>) => {
     if (!isHost || !onSeek || !durationForBar) return;
@@ -689,47 +710,72 @@ export function YouTubeSyncPlayer({
 
                 {/* Transport + Local Volume Row */}
                 <div className="flex flex-wrap items-center justify-between gap-3">
-                  {isHost ? (
-                    <div className="flex items-center gap-2">
-                      {isPlaying ? (
-                        <button
-                          type="button"
-                          disabled={transportBusy}
-                          onClick={() => void runTransport(onPause)}
-                          className="inline-flex h-11 w-11 items-center justify-center rounded-full bg-ink hover:bg-ink/85 disabled:opacity-40 text-white shadow-md transition active:scale-95"
-                          title="Jeda untuk semua"
-                        >
-                          <Pause className="w-4 h-4 fill-current" />
-                        </button>
-                      ) : (
+                  <div className="flex flex-wrap items-center gap-2">
+                    {isHost && (
+                      <>
+                        {isPlaying ? (
+                          <button
+                            type="button"
+                            disabled={transportBusy}
+                            onClick={() => void runTransport(onPause)}
+                            className="inline-flex h-11 w-11 items-center justify-center rounded-full bg-ink hover:bg-ink/85 disabled:opacity-40 text-white shadow-md transition active:scale-95"
+                            title="Jeda untuk semua"
+                          >
+                            <Pause className="w-4 h-4 fill-current" />
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            disabled={transportBusy || (!currentTrack && queuedCount === 0)}
+                            onClick={() => void runTransport(onPlay)}
+                            className={`inline-flex items-center justify-center gap-2 rounded-full bg-ink hover:bg-ink/85 disabled:opacity-35 text-white font-bold shadow-md transition active:scale-95 ${
+                              !currentTrack ? 'h-11 px-4 text-xs' : 'h-11 w-11'
+                            }`}
+                            title={isPaused ? 'Lanjutkan pemutaran' : 'Mulai putar playlist'}
+                          >
+                            <Play className="w-4 h-4 fill-current ml-0.5" />
+                            {!currentTrack && <span>Mulai Putar</span>}
+                          </button>
+                        )}
+
                         <button
                           type="button"
                           disabled={transportBusy || (!currentTrack && queuedCount === 0)}
-                          onClick={() => void runTransport(onPlay)}
-                          className={`inline-flex items-center justify-center gap-2 rounded-full bg-ink hover:bg-ink/85 disabled:opacity-35 text-white font-bold shadow-md transition active:scale-95 ${
-                            !currentTrack ? 'h-11 px-4 text-xs' : 'h-11 w-11'
-                          }`}
-                          title={isPaused ? 'Lanjutkan pemutaran' : 'Mulai putar playlist'}
+                          onClick={() => void runTransport(onSkip)}
+                          className="inline-flex h-9 items-center gap-1.5 rounded-full bg-paper hover:bg-subtle disabled:opacity-35 px-3.5 text-xs font-semibold text-ink transition"
+                          title="Skip langsung (DJ)"
                         >
-                          <Play className="w-4 h-4 fill-current ml-0.5" />
-                          {!currentTrack && <span>Mulai Putar</span>}
+                          <SkipForward className="w-3.5 h-3.5" />
+                          Skip
                         </button>
-                      )}
+                      </>
+                    )}
 
+                    {/* Vote-to-Skip Pill (For All Listeners!) */}
+                    {currentTrack && onVoteSkip && (
                       <button
                         type="button"
-                        disabled={transportBusy || (!currentTrack && queuedCount === 0)}
-                        onClick={() => void runTransport(onSkip)}
-                        className="inline-flex h-9 items-center gap-1.5 rounded-full bg-paper hover:bg-subtle disabled:opacity-35 px-3.5 text-xs font-semibold text-ink transition"
-                        title="Lewati ke lagu berikutnya"
+                        disabled={transportBusy}
+                        onClick={() => void runTransport(onVoteSkip)}
+                        className={`inline-flex h-9 items-center gap-1.5 rounded-full border px-3 text-xs font-semibold transition focus:outline-none ${
+                          hasVotedSkip
+                            ? 'border-vermilion/30 bg-vermilion-soft text-vermilion'
+                            : 'border-ink/[0.08] bg-paper hover:bg-subtle text-ink'
+                        }`}
+                        title={
+                          hasVotedSkip
+                            ? 'Klik untuk batal Vote Skip'
+                            : `Vote lewati lagu ini (butuh ${skipVoteRequired} suara)`
+                        }
                       >
-                        <SkipForward className="w-3.5 h-3.5" />
-                        Skip
+                        <Vote className="w-3.5 h-3.5" />
+                        <span>Vote Skip</span>
+                        <span className="font-mono text-[11px] opacity-80">
+                          {skipVoteCount}/{skipVoteRequired}
+                        </span>
                       </button>
-                    </div>
-                  ) : (
-                    <div />
-                  )}
+                    )}
+                  </div>
 
                   {/* Local Volume */}
                   <div className="flex items-center gap-2">
@@ -869,7 +915,25 @@ export function YouTubeSyncPlayer({
                     className="inline-flex items-center gap-1 text-[11px] font-semibold text-muted hover:text-ink"
                   >
                     <RefreshCw className="w-3 h-3" />
-                    Live Sync
+                    Sync
+                  </button>
+                )}
+                {currentTrack && onVoteSkip && (
+                  <button
+                    type="button"
+                    disabled={transportBusy}
+                    onClick={() => void runTransport(onVoteSkip)}
+                    className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-semibold transition ${
+                      hasVotedSkip
+                        ? 'bg-vermilion-soft text-vermilion'
+                        : 'bg-paper hover:bg-subtle text-muted hover:text-ink'
+                    }`}
+                    title="Vote Skip"
+                  >
+                    <Vote className="w-3 h-3" />
+                    <span className="font-mono">
+                      {skipVoteCount}/{skipVoteRequired}
+                    </span>
                   </button>
                 )}
               </div>

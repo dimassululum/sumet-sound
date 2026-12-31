@@ -3,8 +3,10 @@ import { io, type Socket } from 'socket.io-client';
 import type {
   EnrichedChatMessage,
   FloatingReaction,
+  MentionUser,
   OnlineUser,
   RoomSnapshot,
+  SkipVoteState,
   ToastNotice,
 } from '../types';
 
@@ -66,11 +68,25 @@ export function useRoom(mode: 'room' | 'tv' = 'room') {
       setSnapshot(state);
     });
 
-    socket.on('room:presence', (payload: { onlineUsers: OnlineUser[] }) => {
-      setSnapshot((prev) =>
-        prev ? { ...prev, onlineUsers: payload.onlineUsers } : prev
-      );
-    });
+    socket.on(
+      'room:presence',
+      (payload: {
+        onlineUsers: OnlineUser[];
+        mentionUsers?: MentionUser[];
+        skipVotes?: SkipVoteState;
+      }) => {
+        setSnapshot((prev) =>
+          prev
+            ? {
+                ...prev,
+                onlineUsers: payload.onlineUsers,
+                mentionUsers: payload.mentionUsers ?? prev.mentionUsers,
+                skipVotes: payload.skipVotes ?? prev.skipVotes,
+              }
+            : prev
+        );
+      }
+    );
 
     socket.on('chat:message', (msg: EnrichedChatMessage) => {
       setSnapshot((prev) => {

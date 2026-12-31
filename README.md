@@ -49,6 +49,7 @@ Web jukebox kantor untuk request lagu YouTube dan mendengarkan/menonton bersama 
    ADMIN_PASSWORD=PasswordAdminYangKuat!
    RESEND_API_KEY=re_xxxxxxxxx
    RESEND_FROM=Sumet Sound <noreply@domainkamu.com>
+   GIPHY_API_KEY=isi_api_key_giphy_kamu
    ```
 3. Jalankan dengan Docker Compose (pastikan port `80` dan `443` terbuka di firewall VPS):
    ```bash
