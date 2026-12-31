@@ -77,6 +77,7 @@ export const chatMessages = sqliteTable('chat_messages', {
     .references(() => users.id),
   message: text('message').notNull(),
   imageUrl: text('image_url'),
+  replyToId: text('reply_to_id'),
   createdAt: integer('created_at').notNull(),
 });
 

@@ -10,7 +10,7 @@ interface RoomPageProps {
   isMiniPlayer: boolean;
   onOpenCreateSession: () => void;
   onNotify: (level: 'info' | 'warning' | 'success' | 'error', msg: string) => void;
-  onSendChat: (msg: string, imageUrl?: string | null) => void;
+  onSendChat: (msg: string, imageUrl?: string | null, replyToId?: string | null) => void;
 }
 
 export function RoomPage({

@@ -38,6 +38,13 @@ export interface EnrichedQueueItem {
   createdAt: number;
 }
 
+export interface ChatReplyPreview {
+  id: string;
+  userName: string;
+  message: string;
+  hasImage: boolean;
+}
+
 export interface EnrichedChatMessage {
   id: string;
   sessionId: string;
@@ -46,6 +53,7 @@ export interface EnrichedChatMessage {
   userRole: UserRole;
   message: string;
   imageUrl: string | null;
+  replyTo: ChatReplyPreview | null;
   createdAt: number;
 }
 
@@ -274,6 +282,46 @@ class RoomManager {
       .all()
       .reverse();
 
+    const rawMap = new Map<string, ChatReplyPreview>();
+    for (const { msg, userName } of chatRows) {
+      rawMap.set(msg.id, {
+        id: msg.id,
+        userName,
+        message: msg.message.slice(0, 120),
+        hasImage: Boolean(msg.imageUrl),
+      });
+    }
+
+    const missingReplyIds = Array.from(
+      new Set(
+        chatRows
+          .map(({ msg }) => msg.replyToId)
+          .filter((rid): rid is string => Boolean(rid && !rawMap.has(rid)))
+      )
+    );
+
+    if (missingReplyIds.length > 0) {
+      const olderRows = db
+        .select({
+          msg: chatMessages,
+          userName: users.name,
+        })
+        .from(chatMessages)
+        .innerJoin(users, eq(chatMessages.userId, users.id))
+        .where(inArray(chatMessages.id, missingReplyIds))
+        .all();
+      for (const { msg, userName } of olderRows) {
+        if (msg.sessionId === active.id) {
+          rawMap.set(msg.id, {
+            id: msg.id,
+            userName,
+            message: msg.message.slice(0, 120),
+            hasImage: Boolean(msg.imageUrl),
+          });
+        }
+      }
+    }
+
     const chat: EnrichedChatMessage[] = chatRows.map(({ msg, userName, userRole }) => ({
       id: msg.id,
       sessionId: msg.sessionId,
@@ -282,6 +330,7 @@ class RoomManager {
       userRole,
       message: msg.message,
       imageUrl: msg.imageUrl || null,
+      replyTo: msg.replyToId ? rawMap.get(msg.replyToId) || null : null,
       createdAt: msg.createdAt,
     }));
 
@@ -928,7 +977,8 @@ class RoomManager {
   addChatMessage(
     user: AuthUser,
     rawMessage: string,
-    rawImageUrl?: string | null
+    rawImageUrl?: string | null,
+    rawReplyToId?: string | null
   ): EnrichedChatMessage | null {
     const active = this.getActiveSessionRow();
     if (!active) return null;
@@ -948,6 +998,28 @@ class RoomManager {
 
     if (!text && !imageUrl) return null;
 
+    let replyTo: ChatReplyPreview | null = null;
+    if (typeof rawReplyToId === 'string' && rawReplyToId.trim().length > 0) {
+      const targetRow = db
+        .select({
+          msg: chatMessages,
+          userName: users.name,
+        })
+        .from(chatMessages)
+        .innerJoin(users, eq(chatMessages.userId, users.id))
+        .where(eq(chatMessages.id, rawReplyToId.trim()))
+        .get();
+
+      if (targetRow && targetRow.msg.sessionId === active.id) {
+        replyTo = {
+          id: targetRow.msg.id,
+          userName: targetRow.userName,
+          message: targetRow.msg.message.slice(0, 120),
+          hasImage: Boolean(targetRow.msg.imageUrl),
+        };
+      }
+    }
+
     const id = crypto.randomUUID();
     const now = Date.now();
     db.insert(chatMessages)
@@ -957,6 +1029,7 @@ class RoomManager {
         userId: user.id,
         message: text,
         imageUrl,
+        replyToId: replyTo?.id || null,
         createdAt: now,
       })
       .run();
@@ -969,6 +1042,7 @@ class RoomManager {
       userRole: user.role,
       message: text,
       imageUrl,
+      replyTo,
       createdAt: now,
     };
 

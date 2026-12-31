@@ -36,6 +36,13 @@ export interface EnrichedQueueItem {
   createdAt: number;
 }
 
+export interface ChatReplyPreview {
+  id: string;
+  userName: string;
+  message: string;
+  hasImage: boolean;
+}
+
 export interface EnrichedChatMessage {
   id: string;
   sessionId: string;
@@ -44,6 +51,7 @@ export interface EnrichedChatMessage {
   userRole: UserRole;
   message: string;
   imageUrl: string | null;
+  replyTo: ChatReplyPreview | null;
   createdAt: number;
 }
 

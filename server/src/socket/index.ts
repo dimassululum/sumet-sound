@@ -65,14 +65,26 @@ export function setupSocketServer(httpServer: HttpServer): Server {
       }
     );
 
-    socket.on('chat:send', (payload: { message?: string; imageUrl?: string | null } | undefined) => {
-      const now = Date.now();
-      if (now - lastChatAt < 350) return;
-      lastChatAt = now;
-      if (typeof payload?.message === 'string' || typeof payload?.imageUrl === 'string') {
-        roomManager.addChatMessage(user, payload?.message || '', payload?.imageUrl || null);
+    socket.on(
+      'chat:send',
+      (
+        payload:
+          | { message?: string; imageUrl?: string | null; replyToId?: string | null }
+          | undefined
+      ) => {
+        const now = Date.now();
+        if (now - lastChatAt < 350) return;
+        lastChatAt = now;
+        if (typeof payload?.message === 'string' || typeof payload?.imageUrl === 'string') {
+          roomManager.addChatMessage(
+            user,
+            payload?.message || '',
+            payload?.imageUrl || null,
+            payload?.replyToId || null
+          );
+        }
       }
-    });
+    );
 
     socket.on('reaction:send', (payload: { emoji?: string } | undefined) => {
       const now = Date.now();

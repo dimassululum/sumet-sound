@@ -82,6 +82,7 @@ export function initDatabase(): void {
       user_id TEXT NOT NULL REFERENCES users(id),
       message TEXT NOT NULL,
       image_url TEXT,
+      reply_to_id TEXT,
       created_at INTEGER NOT NULL
     );
 
@@ -102,12 +103,15 @@ export function initDatabase(): void {
       ON password_reset_tokens(user_id, created_at);
   `);
 
-  // Safe idempotent migration for existing databases missing image_url
+  // Safe idempotent migrations for existing databases
   const chatCols = sqlite.prepare('PRAGMA table_info(chat_messages)').all() as Array<{
     name: string;
   }>;
   if (!chatCols.some((c) => c.name === 'image_url')) {
     sqlite.exec('ALTER TABLE chat_messages ADD COLUMN image_url TEXT');
+  }
+  if (!chatCols.some((c) => c.name === 'reply_to_id')) {
+    sqlite.exec('ALTER TABLE chat_messages ADD COLUMN reply_to_id TEXT');
   }
 
   const now = Date.now();

@@ -129,9 +129,16 @@ export function useRoom(mode: 'room' | 'tv' = 'room') {
     };
   }, [mode, pushToast]);
 
-  const sendChat = useCallback((message: string, imageUrl?: string | null) => {
-    socketRef.current?.emit('chat:send', { message, imageUrl: imageUrl || null });
-  }, []);
+  const sendChat = useCallback(
+    (message: string, imageUrl?: string | null, replyToId?: string | null) => {
+      socketRef.current?.emit('chat:send', {
+        message,
+        imageUrl: imageUrl || null,
+        replyToId: replyToId || null,
+      });
+    },
+    []
+  );
 
   const sendReaction = useCallback((emoji: string) => {
     socketRef.current?.emit('reaction:send', { emoji });

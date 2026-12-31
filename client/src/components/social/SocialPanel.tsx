@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { ImagePlus, Loader2, MessageSquare, Send, Smile, X } from 'lucide-react';
+import { ImagePlus, Loader2, MessageSquare, Reply, Send, Smile, X } from 'lucide-react';
 import type { EnrichedChatMessage, MentionUser } from '../../types';
 import { api } from '../../lib/api';
 import { formatClockTime, getInitials } from '../../lib/format';
@@ -11,7 +11,7 @@ interface LiveChatPanelProps {
   currentUserId: string;
   currentUserName: string;
   mentionUsers: MentionUser[];
-  onSend: (msg: string, imageUrl?: string | null) => void;
+  onSend: (msg: string, imageUrl?: string | null, replyToId?: string | null) => void;
   onNotify?: (level: 'info' | 'warning' | 'success' | 'error', msg: string) => void;
   disabled?: boolean;
 }
@@ -111,10 +111,13 @@ export function LiveChatPanel({
   const [emojiOpen, setEmojiOpen] = useState(false);
   const [gifOpen, setGifOpen] = useState(false);
   const [lightboxUrl, setLightboxUrl] = useState<string | null>(null);
+  const [replyTarget, setReplyTarget] = useState<EnrichedChatMessage | null>(null);
+  const [highlightedMsgId, setHighlightedMsgId] = useState<string | null>(null);
 
   const endRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const msgRefs = useRef<Map<string, HTMLDivElement>>(new Map());
 
   useEffect(() => {
     endRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -231,7 +234,13 @@ export function LiveChatPanel({
   };
 
   const handleInputKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
-    if (mentionSuggestions.length === 0) return;
+    if (mentionSuggestions.length === 0) {
+      if (e.key === 'Escape' && replyTarget) {
+        e.preventDefault();
+        setReplyTarget(null);
+      }
+      return;
+    }
 
     if (e.key === 'ArrowDown') {
       e.preventDefault();
@@ -249,6 +258,16 @@ export function LiveChatPanel({
     }
   };
 
+  const jumpToMessage = (targetId: string) => {
+    const el = msgRefs.current.get(targetId);
+    if (!el) return;
+    el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    setHighlightedMsgId(targetId);
+    setTimeout(() => {
+      setHighlightedMsgId((cur) => (cur === targetId ? null : cur));
+    }, 1600);
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (disabled || uploading) return;
@@ -262,11 +281,12 @@ export function LiveChatPanel({
         const res = await api.room.uploadChatImage(pendingImage);
         uploadedUrl = res.imageUrl;
       }
-      onSend(trimmed, uploadedUrl);
+      onSend(trimmed, uploadedUrl, replyTarget?.id || null);
       setText('');
       setCursorPos(0);
       setDismissedAtIndex(null);
       setPendingImage(null);
+      setReplyTarget(null);
       setEmojiOpen(false);
     } catch (err) {
       onNotify?.('error', err instanceof Error ? err.message : 'Gagal mengirim gambar.');
@@ -327,10 +347,18 @@ export function LiveChatPanel({
                     msg.message.toLowerCase().includes(`@${currentUserName.toLowerCase()}`)
                 );
 
+              const isHighlighted = highlightedMsgId === msg.id;
+
               return (
                 <div
                   key={msg.id}
-                  className={`flex gap-2.5 ${isMine ? 'flex-row-reverse' : 'flex-row'}`}
+                  ref={(node) => {
+                    if (node) msgRefs.current.set(msg.id, node);
+                    else msgRefs.current.delete(msg.id);
+                  }}
+                  className={`group flex gap-2.5 rounded-xl p-1 -m-1 transition ${
+                    isMine ? 'flex-row-reverse' : 'flex-row'
+                  } ${isHighlighted ? 'bg-vermilion-soft/70 ring-1 ring-vermilion/30' : ''}`}
                 >
                   {!isMine && (
                     <span className="mt-0.5 flex h-7 w-7 items-center justify-center rounded-full bg-subtle text-[10px] font-bold text-ink shrink-0">
@@ -355,38 +383,93 @@ export function LiveChatPanel({
                     </div>
 
                     <div
-                      className={`rounded-2xl overflow-hidden ${
-                        msg.imageUrl && !msg.message
-                          ? 'bg-transparent'
-                          : isMine
-                            ? 'bg-ink text-white rounded-tr-sm'
-                            : mentionsMe
-                              ? 'bg-vermilion-soft/75 text-ink border border-vermilion/30 rounded-tl-sm'
-                              : 'bg-paper text-ink border border-ink/[0.06] rounded-tl-sm'
+                      className={`flex items-center gap-1.5 ${
+                        isMine ? 'flex-row-reverse' : 'flex-row'
                       }`}
                     >
-                      {msg.imageUrl && (
+                      <div
+                        className={`rounded-2xl overflow-hidden ${
+                          msg.imageUrl && !msg.message && !msg.replyTo
+                            ? 'bg-transparent'
+                            : isMine
+                              ? 'bg-ink text-white rounded-tr-sm'
+                              : mentionsMe
+                                ? 'bg-vermilion-soft/75 text-ink border border-vermilion/30 rounded-tl-sm'
+                                : 'bg-paper text-ink border border-ink/[0.06] rounded-tl-sm'
+                        }`}
+                      >
+                        {/* Quoted Reply Preview */}
+                        {msg.replyTo && (
+                          <button
+                            type="button"
+                            onClick={() => jumpToMessage(msg.replyTo!.id)}
+                            className={`w-full text-left px-3 py-1.5 border-b transition focus:outline-none ${
+                              isMine
+                                ? 'bg-white/10 hover:bg-white/15 border-white/10'
+                                : 'bg-ink/[0.04] hover:bg-ink/[0.07] border-ink/[0.06]'
+                            }`}
+                          >
+                            <div
+                              className={`border-l-2 pl-2 ${
+                                isMine ? 'border-white/50' : 'border-vermilion'
+                              }`}
+                            >
+                              <p
+                                className={`text-[10px] font-bold truncate ${
+                                  isMine ? 'text-white/90' : 'text-vermilion'
+                                }`}
+                              >
+                                {msg.replyTo.userName}
+                              </p>
+                              <p
+                                className={`text-[11px] truncate ${
+                                  isMine ? 'text-white/70' : 'text-muted'
+                                }`}
+                              >
+                                {msg.replyTo.message || (msg.replyTo.hasImage ? 'Gambar / GIF' : '')}
+                              </p>
+                            </div>
+                          </button>
+                        )}
+
+                        {msg.imageUrl && (
+                          <button
+                            type="button"
+                            onClick={() => setLightboxUrl(msg.imageUrl)}
+                            className="block focus:outline-none"
+                          >
+                            <img
+                              src={msg.imageUrl}
+                              alt="Lampiran chat"
+                              loading="lazy"
+                              className={`max-h-56 max-w-full object-cover cursor-zoom-in ${
+                                msg.message || msg.replyTo
+                                  ? 'w-full'
+                                  : 'rounded-2xl border border-ink/[0.08] shadow-xs'
+                              }`}
+                            />
+                          </button>
+                        )}
+                        {msg.message && (
+                          <p className="px-3.5 py-2 text-[13px] leading-relaxed break-words whitespace-pre-wrap">
+                            {renderMessageText(msg.message, isMine)}
+                          </p>
+                        )}
+                      </div>
+
+                      {/* Subtle Hover Reply Action */}
+                      {!disabled && (
                         <button
                           type="button"
-                          onClick={() => setLightboxUrl(msg.imageUrl)}
-                          className="block focus:outline-none"
+                          onClick={() => {
+                            setReplyTarget(msg);
+                            inputRef.current?.focus();
+                          }}
+                          className="p-1.5 rounded-lg text-faint hover:text-ink hover:bg-paper sm:opacity-0 sm:group-hover:opacity-100 focus:opacity-100 transition shrink-0"
+                          title="Balas pesan ini"
                         >
-                          <img
-                            src={msg.imageUrl}
-                            alt="Lampiran chat"
-                            loading="lazy"
-                            className={`max-h-56 max-w-full object-cover cursor-zoom-in ${
-                              msg.message
-                                ? 'w-full'
-                                : 'rounded-2xl border border-ink/[0.08] shadow-xs'
-                            }`}
-                          />
+                          <Reply className="w-3.5 h-3.5" />
                         </button>
-                      )}
-                      {msg.message && (
-                        <p className="px-3.5 py-2 text-[13px] leading-relaxed break-words whitespace-pre-wrap">
-                          {renderMessageText(msg.message, isMine)}
-                        </p>
                       )}
                     </div>
                   </div>
@@ -396,6 +479,28 @@ export function LiveChatPanel({
           )}
           <div ref={endRef} />
         </div>
+
+        {/* Active Reply Preview Bar */}
+        {replyTarget && (
+          <div className="px-4 py-2 border-t border-ink/[0.07] bg-paper/70 flex items-center justify-between gap-2">
+            <div className="border-l-2 border-vermilion pl-2.5 min-w-0 flex-1">
+              <p className="text-[11px] font-bold text-vermilion truncate">
+                Membalas {replyTarget.userId === currentUserId ? 'Kamu' : replyTarget.userName}
+              </p>
+              <p className="text-[11px] text-muted truncate">
+                {replyTarget.message || (replyTarget.imageUrl ? 'Gambar / GIF' : '')}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setReplyTarget(null)}
+              className="p-1 rounded-lg text-faint hover:text-ink transition shrink-0"
+              title="Batal balas"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
 
         {/* Pending Pasted / Selected Image Preview */}
         {pendingImage && (
@@ -505,7 +610,10 @@ export function LiveChatPanel({
             <GifPickerPopover
               open={gifOpen}
               onClose={() => setGifOpen(false)}
-              onSelect={(gif) => onSend('', gif.url)}
+              onSelect={(gif) => {
+                onSend('', gif.url, replyTarget?.id || null);
+                setReplyTarget(null);
+              }}
             />
           </div>
 
